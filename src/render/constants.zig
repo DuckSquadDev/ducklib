@@ -1,5 +1,85 @@
 const vk = @import("vulkan-zig");
 
+pub const AccessFlags = packed struct(u64) {
+    color_attachment_read: bool = false,
+    color_attachment_write: bool = false,
+    depth_stencil_attachment_read: bool = false,
+    depth_stencil_attachment_write: bool = false,
+    index_read: bool = false,
+    indirect_command_read: bool = false,
+    memory_read: bool = false,
+    memory_write: bool = false,
+    shader_sampled_read: bool = false,
+    shader_storage_read: bool = false,
+    shader_storage_write: bool = false,
+    transfer_read: bool = false,
+    transfer_write: bool = false,
+    uniform_read: bool = false,
+    vertex_attribute_read: bool = false,
+    reserved: u49 = 0,
+
+    pub fn toVk(self: AccessFlags) vk.AccessFlags2 {
+        return .{
+            .color_attachment_read_bit = self.color_attachment_read,
+            .color_attachment_write_bit = self.color_attachment_write,
+            .depth_stencil_attachment_read_bit = self.depth_stencil_attachment_read,
+            .depth_stencil_attachment_write_bit = self.depth_stencil_attachment_write,
+            .index_read_bit = self.index_read,
+            .indirect_command_read_bit = self.indirect_command_read,
+            .memory_read_bit = self.memory_read,
+            .memory_write_bit = self.memory_write,
+            .shader_sampled_read_bit = self.shader_sampled_read,
+            .shader_storage_read_bit = self.shader_storage_read,
+            .shader_storage_write_bit = self.shader_storage_write,
+            .transfer_read_bit = self.transfer_read,
+            .transfer_write_bit = self.transfer_write,
+            .uniform_read_bit = self.uniform_read,
+            .vertex_attribute_read_bit = self.vertex_attribute_read,
+        };
+    }
+};
+
+pub const PipelineStageFlags = packed struct(u64) {
+    all_commands: bool = false,
+    all_transfer: bool = false,
+    host: bool = false,
+    blit: bool = false,
+    clear: bool = false,
+    copy: bool = false,
+    resolve: bool = false,
+    draw_indirect: bool = false,
+    color_attachment_output: bool = false,
+    compute_shader: bool = false,
+    early_fragment_tests: bool = false,
+    late_fragment_tests: bool = false,
+    fragment_shader: bool = false,
+    vertex_input: bool = false,
+    vertex_shader: bool = false,
+    top_of_pipe: bool = false,
+    reserved: u48 = 0,
+
+    pub fn toVk(self: PipelineStageFlags) vk.PipelineStageFlags2 {
+        return .{
+            .all_commands_bit = self.all_commands,
+            .all_transfer_bit = self.all_transfer,
+            .host_bit = self.host,
+            .blit_bit = self.blit,
+            .clear_bit = self.clear,
+            .copy_bit = self.copy,
+            .resolve_bit = self.resolve,
+            .draw_indirect_bit = self.draw_indirect,
+            .color_attachment_output_bit = self.color_attachment_output,
+            .compute_shader_bit = self.compute_shader,
+            .early_fragment_tests_bit = self.early_fragment_tests,
+            .late_fragment_tests_bit = self.late_fragment_tests,
+            .fragment_shader_bit = self.fragment_shader,
+            .vertex_input_bit = self.vertex_input,
+            .vertex_shader_bit = self.vertex_shader,
+            .top_of_pipe_bit = self.top_of_pipe,
+        };
+    }
+};
+
 pub const Format = enum(u32) {
     undefined = @intFromEnum(vk.Format.undefined),
     r4g4_unorm_pack8 = @intFromEnum(vk.Format.r4g4_unorm_pack8),

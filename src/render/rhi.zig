@@ -2,7 +2,10 @@ const std = @import("std");
 
 const vk = @import("vulkan-zig");
 const c = @import("glfw_c");
-const Format = @import("constants.zig").Format;
+const constants = @import("constants.zig");
+const Format = constants.Format;
+const AccessFlags = constants.AccessFlags;
+const PipelineStageFlags = constants.PipelineStageFlags;
 
 const log = std.log.scoped(.vk);
 
@@ -17,6 +20,10 @@ pub const Rhi = struct {
 
     pub fn init() !Rhi {
         const validation_layers: [1][*:0]const u8 = .{"VK_LAYER_KHRONOS_validation"};
+        const extensions = [_][*:0]const u8{
+            vk.extensions.khr_surface.name,
+            vk.extensions.khr_wayland_surface.name,
+        };
         const base: vk.BaseWrapper = vk.BaseWrapper.load(vkGetInstanceProcAddr);
         const app_info: vk.ApplicationInfo = .{
             .api_version = vk.API_VERSION_1_4.toU32(),
@@ -28,7 +35,7 @@ pub const Rhi = struct {
         const create_info: vk.InstanceCreateInfo = .{
             .p_application_info = &app_info,
             .enabled_extension_count = 2,
-            .pp_enabled_extension_names = &.{ vk.extensions.khr_surface.name, vk.extensions.khr_wayland_surface.name },
+            .pp_enabled_extension_names = &extensions,
             .enabled_layer_count = 1,
             .pp_enabled_layer_names = &validation_layers,
         };
@@ -70,7 +77,20 @@ pub const Rhi = struct {
             },
         };
 
+        var sync2_info: vk.PhysicalDeviceSynchronization2Features = .{
+            .synchronization_2 = vk.Bool32.true,
+        };
+        var dynamic_rendering_info: vk.PhysicalDeviceDynamicRenderingFeatures = .{
+            .p_next = &sync2_info,
+            .dynamic_rendering = vk.Bool32.true,
+        };
+        var timeline_sem_info: vk.PhysicalDeviceTimelineSemaphoreFeatures = .{
+            .p_next = &dynamic_rendering_info,
+            .timeline_semaphore = vk.Bool32.true,
+        };
+
         const create_info: vk.DeviceCreateInfo = .{
+            .p_next = &timeline_sem_info,
             .enabled_extension_count = 1,
             .pp_enabled_extension_names = &.{vk.extensions.khr_swapchain.name},
             .queue_create_info_count = 1,
@@ -78,8 +98,13 @@ pub const Rhi = struct {
             .enabled_layer_count = 0,
         };
         const vk_device = try self.vkw.createDevice(adapter.handle, &create_info, null);
-        const vkd: vk.DeviceWrapper = vk.DeviceWrapper.load(vk_device, vkGetDeviceProcAddr);
-        return .{ .vk_device = vk_device, .vkw = vkd, .queue_families = queue_families };
+        const vkw: vk.DeviceWrapper = vk.DeviceWrapper.load(vk_device, vkGetDeviceProcAddr);
+        const graphics_queue = vkw.getDeviceQueue(vk_device, queue_families.graphics, 0);
+        return .{
+            .vk_device = vk_device,
+            .vkw = vkw,
+            .graphics_queue = .{ .vk_queue = graphics_queue, .vkw = vkw, .family_index = queue_families.graphics },
+        };
     }
 
     fn findQueueFamilies(self: *Rhi, adapter: *Adapter) QueueFamilyIndices {
@@ -132,20 +157,121 @@ pub const Adapter = struct {
 pub const Device = struct {
     vk_device: vk.Device,
     vkw: vk.DeviceWrapper,
-    queue_families: QueueFamilyIndices,
+    graphics_queue: CommandQueue,
 
-    pub fn createCommandList(self: *Device) !CommandList {
-        const create_info: vk.CommandPoolCreateInfo = .{
-            .queue_family_index = self.queue_families.graphics,
+    pub fn createCommandBuffer(self: *Device) !CommandBuffer {
+        const pool_create_info: vk.CommandPoolCreateInfo = .{
+            .queue_family_index = self.graphics_queue.family_index,
             .flags = .{ .reset_command_buffer_bit = true },
         };
-        const cmd_pool = try self.vkw.createCommandPool(self.vk_device, &create_info, null);
-        return .{ .vk_pool = cmd_pool };
+        const vk_pool = try self.vkw.createCommandPool(self.vk_device, &pool_create_info, null);
+        const buffer_create_info: vk.CommandBufferAllocateInfo = .{
+            .command_buffer_count = 1,
+            .command_pool = vk_pool,
+            .level = vk.CommandBufferLevel.primary,
+        };
+        var vk_buffer: [1]vk.CommandBuffer = undefined;
+        try self.vkw.allocateCommandBuffers(self.vk_device, &buffer_create_info, &vk_buffer);
+        return .{ .vk_pool = vk_pool, .vk_buffer = vk_buffer[0], .device = self };
+    }
+
+    pub fn createSemaphore(self: *Device, kind: SemaphoreKind, initial_value: u64) !Semaphore {
+        const type_info: vk.SemaphoreTypeCreateInfo = .{
+            .semaphore_type = kind.toVk(),
+            .initial_value = initial_value,
+        };
+        const create_info: vk.SemaphoreCreateInfo = .{
+            .p_next = &type_info,
+        };
+        const sem = try self.vkw.createSemaphore(self.vk_device, &create_info, null);
+        return .{ .vk_semaphore = sem };
+    }
+
+    pub fn waitSemaphore(self: *Device, sem: *const Semaphore, value: u64) !void {
+        const wait_info: vk.SemaphoreWaitInfo = .{
+            .p_semaphores = &.{sem.vk_semaphore},
+            .semaphore_count = 1,
+            .p_values = &.{value},
+        };
+        _ = try self.vkw.waitSemaphores(self.vk_device, &wait_info, std.math.maxInt(u64));
     }
 };
 
-pub const CommandList = struct {
+pub const CommandQueue = struct {
+    vk_queue: vk.Queue,
+    vkw: vk.DeviceWrapper,
+    family_index: u32,
+
+    pub fn submit(self: *CommandQueue, list: *const CommandBuffer, wait_sem: *const Semaphore, signal_sems: []const SignalInfo) !void {
+        var vk_signal_sems: [8]vk.SemaphoreSubmitInfo = undefined;
+        for (signal_sems, 0..signal_sems.len) |sem, i| vk_signal_sems[i] = sem.toVk();
+
+        const wait_info: vk.SemaphoreSubmitInfo = .{
+            .value = 0,
+            .device_index = 0,
+            .semaphore = wait_sem.vk_semaphore,
+            .stage_mask = .{ .color_attachment_output_bit = true },
+        };
+        const buffer_info: vk.CommandBufferSubmitInfo = .{
+            .device_mask = 1,
+            .command_buffer = list.vk_buffer,
+        };
+        const submit_info: vk.SubmitInfo2 = .{
+            .wait_semaphore_info_count = 1,
+            .p_wait_semaphore_infos = &.{wait_info},
+            .signal_semaphore_info_count = @intCast(signal_sems.len),
+            .p_signal_semaphore_infos = &vk_signal_sems,
+            .command_buffer_info_count = 1,
+            .p_command_buffer_infos = &.{buffer_info},
+        };
+        try self.vkw.queueSubmit2(self.vk_queue, &.{submit_info}, .null_handle);
+    }
+};
+
+pub const CommandBuffer = struct {
+    device: *Device,
     vk_pool: vk.CommandPool,
+    vk_buffer: vk.CommandBuffer,
+
+    pub fn open(self: *CommandBuffer) !void {
+        const begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit_bit = true } };
+        try self.device.vkw.beginCommandBuffer(self.vk_buffer, &begin_info);
+    }
+
+    pub fn close(self: *CommandBuffer) !void {
+        try self.device.vkw.endCommandBuffer(self.vk_buffer);
+    }
+
+    pub fn reset(self: *CommandBuffer) !void {
+        try self.device.vkw.resetCommandBuffer(self.vk_buffer, .{});
+    }
+
+    pub fn clearRt(self: *CommandBuffer, image: *Image, current_image_layout: ImageUsage, color_rgba: Color) void {
+        const range: [1]vk.ImageSubresourceRange = .{image.fullSubresource().toVk()};
+        self.device.vkw.cmdClearColorImage(self.vk_buffer, image.vk_image, current_image_layout.toVk(), &color_rgba.toVk(), &range);
+    }
+
+    pub fn transitionImage(self: *CommandBuffer, image: *Image, current_layout: ImageUsage, new_layout: ImageUsage) void {
+        const old_flags: UsageFlags = .image(current_layout, image.aspect_mask);
+        const new_flags: UsageFlags = .image(new_layout, image.aspect_mask);
+        const barrier: vk.ImageMemoryBarrier2 = .{
+            .src_access_mask = old_flags.access.toVk(),
+            .src_stage_mask = old_flags.stage.toVk(),
+            .dst_access_mask = new_flags.access.toVk(),
+            .dst_stage_mask = new_flags.stage.toVk(),
+            .old_layout = current_layout.toVk(),
+            .new_layout = new_layout.toVk(),
+            .src_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
+            .dst_queue_family_index = vk.QUEUE_FAMILY_IGNORED,
+            .image = image.vk_image,
+            .subresource_range = image.fullSubresource().toVk(),
+        };
+        const dep_info: vk.DependencyInfo = .{
+            .image_memory_barrier_count = 1,
+            .p_image_memory_barriers = &.{barrier},
+        };
+        self.device.vkw.cmdPipelineBarrier2(self.vk_buffer, &dep_info);
+    }
 };
 
 pub const Swapchain = struct {
@@ -157,7 +283,8 @@ pub const Swapchain = struct {
     rhi: *Rhi,
     images: [max_image_count]Image,
     image_views: [max_image_count]ImageView,
-    render_done_sems: [max_image_count]Semaphore,
+    render_completed_sems: [max_image_count]Semaphore,
+    current_frame_index: u64 = 0,
     current_image_index: u8 = 0,
     image_count: u8 = 0,
     width: u32 = 0,
@@ -201,15 +328,16 @@ pub const Swapchain = struct {
         var vk_images: [max_image_count]vk.Image = undefined;
         _ = try device.vkw.getSwapchainImagesKHR(device.vk_device, vk_swapchain, &sc_image_count, &vk_images);
         var vk_image_views: [max_image_count]vk.ImageView = undefined;
-        var vk_sems: [max_image_count]vk.Semaphore = undefined;
+        var temp_vk_sem: vk.Semaphore = undefined;
         var images: [max_image_count]Image = undefined;
         var image_views: [max_image_count]ImageView = undefined;
-        var sems: [max_image_count]Semaphore = undefined;
+        var render_completed_sems: [max_image_count]Semaphore = undefined;
+        const aspect_mask: ImageAspectFlags = .{ .color = true };
 
         for (vk_images[0..image_count], 0..) |vk_image, i| {
             const sem_create_info: vk.SemaphoreCreateInfo = .{};
-            vk_sems[i] = try device.vkw.createSemaphore(device.vk_device, &sem_create_info, null);
-            sems[i] = .{ .vk_semaphore = vk_sems[i] };
+            temp_vk_sem = try device.vkw.createSemaphore(device.vk_device, &sem_create_info, null);
+            render_completed_sems[i] = .{ .vk_semaphore = temp_vk_sem };
 
             const view_create_info: vk.ImageViewCreateInfo = .{
                 .format = format.toVk(),
@@ -222,7 +350,7 @@ pub const Swapchain = struct {
                     .a = vk.ComponentSwizzle.identity,
                 },
                 .subresource_range = .{
-                    .aspect_mask = .{ .color_bit = true },
+                    .aspect_mask = aspect_mask.toVk(),
                     .base_mip_level = 0,
                     .level_count = 1,
                     .base_array_layer = 0,
@@ -231,7 +359,7 @@ pub const Swapchain = struct {
             };
             vk_image_views[i] = try device.vkw.createImageView(device.vk_device, &view_create_info, null);
             image_views[i] = .{ .vk_image_view = vk_image_views[i] };
-            images[i] = .{ .vk_image = vk_image };
+            images[i] = .{ .vk_image = vk_image, .aspect_mask = aspect_mask };
         }
 
         return .{
@@ -241,7 +369,7 @@ pub const Swapchain = struct {
             .rhi = rhi,
             .images = images,
             .image_views = image_views,
-            .render_done_sems = sems,
+            .render_completed_sems = render_completed_sems,
             .image_count = image_count,
             .width = width,
             .height = height,
@@ -254,14 +382,169 @@ pub const Swapchain = struct {
         self.device.vkw.destroySwapchainKHR(self.device.vk_device, self.vk_swapchain, null);
         // TODO: Don't I need to destroy images, image views and semaphores?
     }
+
+    pub fn cur_image(self: *Swapchain) *Image {
+        return &self.images[self.current_image_index];
+    }
+
+    pub fn cur_render_complete_sem(self: *Swapchain) *Semaphore {
+        return &self.render_completed_sems[self.current_image_index];
+    }
+
+    pub fn acquireNextImage(self: *Swapchain, wait_sem: *Semaphore) !void {
+        self.current_frame_index += 1;
+        const acquire_info: vk.AcquireNextImageInfoKHR = .{
+            .swapchain = self.vk_swapchain,
+            .timeout = std.math.maxInt(u64),
+            .device_mask = 1,
+            .semaphore = wait_sem.vk_semaphore,
+        };
+        const next_image = try self.device.vkw.acquireNextImage2KHR(self.device.vk_device, &acquire_info);
+        self.current_image_index = @intCast(next_image.image_index);
+    }
+
+    pub fn present(self: *Swapchain) !void {
+        var vk_result: [1]vk.Result = undefined;
+        const present_info: vk.PresentInfoKHR = .{
+            .swapchain_count = 1,
+            .p_swapchains = @ptrCast(&self.vk_swapchain),
+            .p_image_indices = &.{self.current_image_index},
+            .wait_semaphore_count = 1,
+            .p_wait_semaphores = &.{self.cur_render_complete_sem().vk_semaphore},
+            .p_results = &vk_result,
+        };
+        _ = try self.device.vkw.queuePresentKHR(self.device.graphics_queue.vk_queue, &present_info);
+    }
+};
+
+pub const SemaphoreKind = enum(u8) {
+    binary = @intFromEnum(vk.SemaphoreType.binary),
+    timeline = @intFromEnum(vk.SemaphoreType.timeline),
+
+    pub fn toVk(self: SemaphoreKind) vk.SemaphoreType {
+        return switch (self) {
+            .binary => vk.SemaphoreType.binary,
+            .timeline => vk.SemaphoreType.timeline,
+        };
+    }
 };
 
 pub const Image = struct {
     vk_image: vk.Image,
+    aspect_mask: ImageAspectFlags,
+
+    pub fn fullSubresource(self: *Image) ImageSubresource {
+        return .{ .aspect_mask = self.aspect_mask };
+    }
 };
 
 pub const ImageView = struct {
     vk_image_view: vk.ImageView,
+};
+
+pub const ImageSubresource = struct {
+    aspect_mask: ImageAspectFlags,
+    base_mip: u32 = 0,
+    mip_count: u32 = vk.REMAINING_MIP_LEVELS,
+    base_layer: u32 = 0,
+    layer_count: u32 = vk.REMAINING_ARRAY_LAYERS,
+
+    pub fn toVk(self: ImageSubresource) vk.ImageSubresourceRange {
+        return .{
+            .aspect_mask = self.aspect_mask.toVk(),
+            .base_array_layer = self.base_layer,
+            .layer_count = self.layer_count,
+            .base_mip_level = self.base_mip,
+            .level_count = self.mip_count,
+        };
+    }
+};
+
+pub const ImageAspectFlags = packed struct(u32) {
+    color: bool = false,
+    depth: bool = false,
+    stencil: bool = false,
+    metadata: bool = false,
+    _padding: u28 = 0,
+
+    pub fn toVk(self: ImageAspectFlags) vk.ImageAspectFlags {
+        return .{
+            .color_bit = self.color,
+            .depth_bit = self.depth,
+            .stencil_bit = self.stencil,
+            .metadata_bit = self.metadata,
+        };
+    }
+};
+
+pub const ImageUsage = enum(u32) {
+    undefined = @intFromEnum(vk.ImageLayout.undefined),
+    general = @intFromEnum(vk.ImageLayout.general),
+    color_attachment = @intFromEnum(vk.ImageLayout.color_attachment_optimal),
+    depth_stencil_attachment = @intFromEnum(vk.ImageLayout.depth_stencil_attachment_optimal),
+    depth_stencil_read_only = @intFromEnum(vk.ImageLayout.depth_stencil_read_only_optimal),
+    shader_read_only = @intFromEnum(vk.ImageLayout.shader_read_only_optimal),
+    transfer_src = @intFromEnum(vk.ImageLayout.transfer_src_optimal),
+    transfer_dst = @intFromEnum(vk.ImageLayout.transfer_dst_optimal),
+    present_src = @intFromEnum(vk.ImageLayout.present_src_khr),
+
+    pub fn toVk(self: ImageUsage) vk.ImageLayout {
+        return @enumFromInt(@intFromEnum(self));
+    }
+};
+
+pub const UsageFlags = struct {
+    access: AccessFlags,
+    stage: PipelineStageFlags,
+
+    pub fn image(usage: ImageUsage, aspect: ImageAspectFlags) UsageFlags {
+        _ = aspect;
+        return switch (usage) {
+            .undefined => .{
+                .access = .{},
+                .stage = .{ .all_commands = true },
+            },
+            .color_attachment => .{
+                .access = .{ .color_attachment_read = true, .color_attachment_write = true },
+                .stage = .{ .color_attachment_output = true },
+            },
+            .transfer_dst => .{
+                .access = .{ .transfer_write = true },
+                .stage = .{ .all_transfer = true },
+            },
+            .present_src => .{
+                .access = .{},
+                .stage = .{},
+            },
+            else => unreachable,
+        };
+    }
+};
+
+pub const Color = struct {
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+
+    pub fn toVk(self: Color) vk.ClearColorValue {
+        return .{ .float_32 = .{ self.r, self.g, self.b, self.a } };
+    }
+};
+
+pub const SignalInfo = struct {
+    semaphore: *Semaphore,
+    signal_value: u64,
+    stage_mask: PipelineStageFlags,
+
+    pub fn toVk(self: *const SignalInfo) vk.SemaphoreSubmitInfo {
+        return .{
+            .value = self.signal_value,
+            .device_index = 0,
+            .semaphore = self.semaphore.vk_semaphore,
+            .stage_mask = self.stage_mask.toVk(),
+        };
+    }
 };
 
 pub const Semaphore = struct {

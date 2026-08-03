@@ -1,5 +1,6 @@
 .idea/
-
+.jj
+.vscode
 zig-cache/
 .zig-cache/
 zig-pkg/

@@ -44,9 +44,14 @@ pub fn build(b: *std.Build) void {
     b.installArtifact(net_conn_test);
 
     // Render: hello-triangle
+    const render_hello_triangle_module = b.createModule(.{
+        .root_source_file = b.path("tests/render/hello_triangle.zig"),
+        .target = t,
+        .optimize = o,
+    });
     const render_hello_triangle = b.addExecutable(.{
         .name = "render-hello-triangle",
-        .root_module = b.createModule(.{ .root_source_file = b.path("tests/render/hello_triangle.zig"), .target = t, .optimize = o }),
+        .root_module = render_hello_triangle_module,
     });
     render_hello_triangle.root_module.addImport("render", render_module);
     render_hello_triangle.root_module.addImport("platform", platform_module);
@@ -73,4 +78,5 @@ pub fn build(b: *std.Build) void {
     const check = b.step("check", "For ZLS's build-on-save");
     check.dependOn(&b.addTest(.{ .root_module = net_module }).step);
     check.dependOn(&b.addTest(.{ .root_module = render_module }).step);
+    check.dependOn(&b.addExecutable(.{ .name = "render-hello-triangle", .root_module = render_hello_triangle_module }).step);
 }
