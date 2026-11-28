@@ -59,6 +59,7 @@ pub fn main() !void {
     var i: u64 = 0;
     var frame_context: FrameContext = try .init(&device, 2);
 
+
     log.debug("Swapchain image count: {d}", .{swapchain.image_count});
 
     while (true) {

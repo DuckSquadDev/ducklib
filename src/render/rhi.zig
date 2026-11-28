@@ -11,7 +11,7 @@ const log = std.log.scoped(.vk);
 
 pub const Rhi = struct {
     vk_instance: vk.Instance,
-    vkw: vk.InstanceWrapper,
+    vki: vk.InstanceWrapper,
 
     const max_devices = 8;
 
@@ -46,19 +46,19 @@ pub const Rhi = struct {
         };
         const instance: vk.Instance = try base.createInstance(&create_info, null);
         const vki = vk.InstanceWrapper.load(instance, base.dispatch.vkGetInstanceProcAddr.?);
-        return .{ .vk_instance = instance, .vkw = vki };
+        return .{ .vk_instance = instance, .vki = vki };
     }
 
     pub fn enumerateAdapters(self: *Rhi, adapters_out: []Adapter) !u32 {
         var adapters: [max_devices]vk.PhysicalDevice = undefined;
         var adapter_count: u32 = max_devices;
-        _ = try self.vkw.enumeratePhysicalDevices(self.vk_instance, &adapter_count, &adapters);
+        _ = try self.vki.enumeratePhysicalDevices(self.vk_instance, &adapter_count, &adapters);
         const convert_adapter_count = @min(adapter_count, adapters_out.len);
         for (adapters[0..convert_adapter_count], 0..) |physical_device, i| {
             var id_props = std.mem.zeroInit(vk.PhysicalDeviceIDProperties, .{});
             var adapter_props = std.mem.zeroInit(vk.PhysicalDeviceProperties2, .{ .p_next = &id_props });
             adapter_props.p_next = &id_props;
-            self.vkw.getPhysicalDeviceProperties2(physical_device, &adapter_props);
+            self.vki.getPhysicalDeviceProperties2(physical_device, &adapter_props);
             adapters_out[i] = .{
                 .device_name = adapter_props.properties.device_name[0..128].*,
                 .device_id = adapter_props.properties.device_id,
@@ -93,22 +93,28 @@ pub const Rhi = struct {
             .p_next = &dynamic_rendering_info,
             .timeline_semaphore = vk.Bool32.true,
         };
+        var physical_device_12_features_info: vk.PhysicalDeviceVulkan12Features = .{
+            .p_next = &timeline_sem_info,
+            .buffer_device_address = vk.Bool32.true,
+        };
 
         const create_info: vk.DeviceCreateInfo = .{
-            .p_next = &timeline_sem_info,
+            .p_next = &physical_device_12_features_info,
             .enabled_extension_count = 1,
             .pp_enabled_extension_names = &.{vk.device_extensions.khr_swapchain.name},
             .queue_create_info_count = 1,
             .p_queue_create_infos = &queue_infos,
             .enabled_layer_count = 0,
         };
-        const vk_device = try self.vkw.createDevice(adapter.handle, &create_info, null);
-        const vkw: vk.DeviceWrapper = vk.DeviceWrapper.load(vk_device, vkGetDeviceProcAddr);
-        const graphics_queue = vkw.getDeviceQueue(vk_device, queue_families.graphics, 0);
+        const vk_device = try self.vki.createDevice(adapter.handle, &create_info, null);
+        const vkd: vk.DeviceWrapper = vk.DeviceWrapper.load(vk_device, vkGetDeviceProcAddr);
+        const graphics_queue = vkd.getDeviceQueue(vk_device, queue_families.graphics, 0);
         return .{
             .vk_device = vk_device,
-            .vkw = vkw,
-            .graphics_queue = .{ .vk_queue = graphics_queue, .vkw = vkw, .family_index = queue_families.graphics },
+            .vk_physical_device = adapter.handle,
+            .vkd = vkd,
+            .vki = self.vki,
+            .graphics_queue = .{ .vk_queue = graphics_queue, .vkd = vkd, .family_index = queue_families.graphics },
         };
     }
 
@@ -117,9 +123,9 @@ pub const Rhi = struct {
         var families: [max_families]vk.QueueFamilyProperties2 = @splat(.{ .queue_family_properties = undefined });
         var family_count: u32 = 0;
         var indices: QueueFamilyIndices = .{};
-        self.vkw.getPhysicalDeviceQueueFamilyProperties2(adapter.handle, &family_count, null);
+        self.vki.getPhysicalDeviceQueueFamilyProperties2(adapter.handle, &family_count, null);
         std.debug.assert(family_count <= max_families);
-        self.vkw.getPhysicalDeviceQueueFamilyProperties2(adapter.handle, &family_count, &families);
+        self.vki.getPhysicalDeviceQueueFamilyProperties2(adapter.handle, &family_count, &families);
         for (families[0..family_count], 0..) |family, i| {
             if (family.queue_family_properties.queue_flags.graphics) {
                 indices.graphics = @intCast(i);
@@ -161,7 +167,9 @@ pub const Adapter = struct {
 
 pub const Device = struct {
     vk_device: vk.Device,
-    vkw: vk.DeviceWrapper,
+    vk_physical_device: vk.PhysicalDevice,
+    vkd: vk.DeviceWrapper,
+    vki: vk.InstanceWrapper,
     graphics_queue: CommandQueue,
 
     pub fn createCommandBuffer(self: *Device) !CommandBuffer {
@@ -169,14 +177,14 @@ pub const Device = struct {
             .queue_family_index = self.graphics_queue.family_index,
             .flags = .{ .reset_command_buffer = true },
         };
-        const vk_pool = try self.vkw.createCommandPool(self.vk_device, &pool_create_info, null);
+        const vk_pool = try self.vkd.createCommandPool(self.vk_device, &pool_create_info, null);
         const buffer_create_info: vk.CommandBufferAllocateInfo = .{
             .command_buffer_count = 1,
             .command_pool = vk_pool,
             .level = vk.CommandBufferLevel.primary,
         };
         var vk_buffer: [1]vk.CommandBuffer = undefined;
-        try self.vkw.allocateCommandBuffers(self.vk_device, &buffer_create_info, &vk_buffer);
+        try self.vkd.allocateCommandBuffers(self.vk_device, &buffer_create_info, &vk_buffer);
         return .{ .vk_pool = vk_pool, .vk_buffer = vk_buffer[0], .device = self };
     }
 
@@ -188,7 +196,7 @@ pub const Device = struct {
         const create_info: vk.SemaphoreCreateInfo = .{
             .p_next = &type_info,
         };
-        const sem = try self.vkw.createSemaphore(self.vk_device, &create_info, null);
+        const sem = try self.vkd.createSemaphore(self.vk_device, &create_info, null);
         return .{ .vk_semaphore = sem };
     }
 
@@ -198,13 +206,51 @@ pub const Device = struct {
             .semaphore_count = 1,
             .p_values = &.{value},
         };
-        _ = try self.vkw.waitSemaphores(self.vk_device, &wait_info, std.math.maxInt(u64));
+        _ = try self.vkd.waitSemaphores(self.vk_device, &wait_info, std.math.maxInt(u64));
+    }
+
+    pub fn createBuffer(self: *Device, size: u64, usage: BufferUsage) !Buffer {
+        const create_info: vk.BufferCreateInfo = .{
+            .size = size,
+            .queue_family_index_count = 1,
+            .p_queue_family_indices = self.graphics_queue.family_index,
+            .usage = usage.toVk(),
+            .sharing_mode = vk.SharingMode.exclusive,
+            .flags = .{},
+        };
+        var vk_buffer: vk.Buffer = undefined;
+        try self.vkd.createBuffer(self.vk_device, &create_info, &vk_buffer);
+
+        var mem_req: vk.MemoryRequirements = undefined;
+        self.vkd.getBufferMemoryRequirements(self.vk_device, vk_buffer, &mem_req);
+        const mem_type_idx = self.findMemoryType();
+
+        const alloc_info: vk.MemoryAllocateInfo = .{
+            .allocation_size = size,
+            .memory_type_index = mem_type_idx,
+        };
+        var memory: vk.DeviceMemory = undefined;
+        try self.vkd.allocateMemory(self.vk_device, &alloc_info, null, &memory);
+
+        return .{
+            .vk_buffer = vk_buffer,
+            .vk_memory = memory,
+            .gpu_ptr = @ptrCast(vk_buffer),
+            .cpu_ptr = null,
+            .size = size,
+        };
+    }
+
+    fn findMemoryType(self: *Device) u32 {
+        const mem_props: vk.PhysicalDeviceMemoryProperties2 = undefined;
+        try self.vki.getPhysicalDeviceMemoryProperties2(self.vk_physical_device, &mem_props);
+        return mem_props.memory_properties.memory_types[0].heap_index;
     }
 };
 
 pub const CommandQueue = struct {
     vk_queue: vk.Queue,
-    vkw: vk.DeviceWrapper,
+    vkd: vk.DeviceWrapper,
     family_index: u32,
 
     pub fn submit(self: *CommandQueue, list: *const CommandBuffer, wait_sem: *const Semaphore, signal_sems: []const SignalInfo) !void {
@@ -229,7 +275,7 @@ pub const CommandQueue = struct {
             .command_buffer_info_count = 1,
             .p_command_buffer_infos = &.{buffer_info},
         };
-        try self.vkw.queueSubmit2(self.vk_queue, &.{submit_info}, .null);
+        try self.vkd.queueSubmit2(self.vk_queue, &.{submit_info}, .null);
     }
 };
 
@@ -240,25 +286,25 @@ pub const CommandBuffer = struct {
 
     pub fn open(self: *CommandBuffer) !void {
         const begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
-        try self.device.vkw.beginCommandBuffer(self.vk_buffer, &begin_info);
+        try self.device.vkd.beginCommandBuffer(self.vk_buffer, &begin_info);
     }
 
     pub fn close(self: *CommandBuffer) !void {
-        try self.device.vkw.endCommandBuffer(self.vk_buffer);
+        try self.device.vkd.endCommandBuffer(self.vk_buffer);
     }
 
     pub fn reset(self: *CommandBuffer) !void {
-        try self.device.vkw.resetCommandBuffer(self.vk_buffer, .{});
+        try self.device.vkd.resetCommandBuffer(self.vk_buffer, .{});
     }
 
     pub fn clearRt(self: *CommandBuffer, image: *Image, current_image_layout: ImageUsage, color_rgba: Color) void {
         const range: [1]vk.ImageSubresourceRange = .{image.fullSubresource().toVk()};
-        self.device.vkw.cmdClearColorImage(self.vk_buffer, image.vk_image, current_image_layout.toVk(), &color_rgba.toVk(), &range);
+        self.device.vkd.cmdClearColorImage(self.vk_buffer, image.vk_image, current_image_layout.toVk(), &color_rgba.toVk(), &range);
     }
 
     pub fn transitionImage(self: *CommandBuffer, image: *Image, current_layout: ImageUsage, new_layout: ImageUsage) void {
-        const old_flags: UsageFlags = .image(current_layout, image.aspect_mask);
-        const new_flags: UsageFlags = .image(new_layout, image.aspect_mask);
+        const old_flags: TransitionFlags = .image(current_layout, image.aspect_mask);
+        const new_flags: TransitionFlags = .image(new_layout, image.aspect_mask);
         const barrier: vk.ImageMemoryBarrier2 = .{
             .src_access_mask = old_flags.access.toVk(),
             .src_stage_mask = old_flags.stage.toVk(),
@@ -275,7 +321,7 @@ pub const CommandBuffer = struct {
             .image_memory_barrier_count = 1,
             .p_image_memory_barriers = &.{barrier},
         };
-        self.device.vkw.cmdPipelineBarrier2(self.vk_buffer, &dep_info);
+        self.device.vkd.cmdPipelineBarrier2(self.vk_buffer, &dep_info);
     }
 };
 
@@ -325,13 +371,13 @@ pub const Swapchain = struct {
             .pre_transform = .{ .identity_khr = true },
             .clipped = .true,
         };
-        const vk_swapchain = try device.vkw.createSwapchainKHR(device.vk_device, &create_info, null);
+        const vk_swapchain = try device.vkd.createSwapchainKHR(device.vk_device, &create_info, null);
 
         var sc_image_count: u32 = 0;
-        _ = try device.vkw.getSwapchainImagesKHR(device.vk_device, vk_swapchain, &sc_image_count, null);
+        _ = try device.vkd.getSwapchainImagesKHR(device.vk_device, vk_swapchain, &sc_image_count, null);
         std.debug.assert(sc_image_count == image_count);
         var vk_images: [max_image_count]vk.Image = undefined;
-        _ = try device.vkw.getSwapchainImagesKHR(device.vk_device, vk_swapchain, &sc_image_count, &vk_images);
+        _ = try device.vkd.getSwapchainImagesKHR(device.vk_device, vk_swapchain, &sc_image_count, &vk_images);
         var vk_image_views: [max_image_count]vk.ImageView = undefined;
         var temp_vk_sem: vk.Semaphore = undefined;
         var images: [max_image_count]Image = undefined;
@@ -341,7 +387,7 @@ pub const Swapchain = struct {
 
         for (vk_images[0..image_count], 0..) |vk_image, i| {
             const sem_create_info: vk.SemaphoreCreateInfo = .{};
-            temp_vk_sem = try device.vkw.createSemaphore(device.vk_device, &sem_create_info, null);
+            temp_vk_sem = try device.vkd.createSemaphore(device.vk_device, &sem_create_info, null);
             render_completed_sems[i] = .{ .vk_semaphore = temp_vk_sem };
 
             const view_create_info: vk.ImageViewCreateInfo = .{
@@ -362,7 +408,7 @@ pub const Swapchain = struct {
                     .layer_count = 1,
                 },
             };
-            vk_image_views[i] = try device.vkw.createImageView(device.vk_device, &view_create_info, null);
+            vk_image_views[i] = try device.vkd.createImageView(device.vk_device, &view_create_info, null);
             image_views[i] = .{ .vk_image_view = vk_image_views[i] };
             images[i] = .{ .vk_image = vk_image, .aspect_mask = aspect_mask };
         }
@@ -383,8 +429,8 @@ pub const Swapchain = struct {
     }
 
     pub fn deinit(self: *Swapchain) void {
-        self.rhi.vkw.destroySurfaceKHR(self.rhi.vk_instance, self.vk_surface, null);
-        self.device.vkw.destroySwapchainKHR(self.device.vk_device, self.vk_swapchain, null);
+        self.rhi.vkd.destroySurfaceKHR(self.rhi.vk_instance, self.vk_surface, null);
+        self.device.vkd.destroySwapchainKHR(self.device.vk_device, self.vk_swapchain, null);
         // TODO: Don't I need to destroy images, image views and semaphores?
     }
 
@@ -404,7 +450,7 @@ pub const Swapchain = struct {
             .device_mask = 1,
             .semaphore = wait_sem.vk_semaphore,
         };
-        const next_image = try self.device.vkw.acquireNextImage2KHR(self.device.vk_device, &acquire_info);
+        const next_image = try self.device.vkd.acquireNextImage2KHR(self.device.vk_device, &acquire_info);
         self.current_image_index = @intCast(next_image.image_index);
     }
 
@@ -418,7 +464,7 @@ pub const Swapchain = struct {
             .p_wait_semaphores = &.{self.cur_render_complete_sem().vk_semaphore},
             .p_results = &vk_result,
         };
-        _ = try self.device.vkw.queuePresentKHR(self.device.graphics_queue.vk_queue, &present_info);
+        _ = try self.device.vkd.queuePresentKHR(self.device.graphics_queue.vk_queue, &present_info);
     }
 };
 
@@ -432,6 +478,14 @@ pub const SemaphoreKind = enum(u8) {
             .timeline => vk.SemaphoreType.timeline,
         };
     }
+};
+
+pub const Buffer = struct {
+    vk_buffer: vk.Buffer,
+    vk_memory: vk.DeviceMemory,
+    gpu_addr: vk.DeviceAddress,
+    cpu_ptr: ?[*]u8,
+    size: u64,
 };
 
 pub const Image = struct {
@@ -498,11 +552,11 @@ pub const ImageUsage = enum(u32) {
     }
 };
 
-pub const UsageFlags = struct {
+pub const TransitionFlags = struct {
     access: AccessFlags,
     stage: PipelineStageFlags,
 
-    pub fn image(usage: ImageUsage, aspect: ImageAspectFlags) UsageFlags {
+    pub fn image(usage: ImageUsage, aspect: ImageAspectFlags) TransitionFlags {
         _ = aspect;
         return switch (usage) {
             .undefined => .{
@@ -522,6 +576,88 @@ pub const UsageFlags = struct {
                 .stage = .{},
             },
             else => unreachable,
+        };
+    }
+};
+
+pub const ShareMode = enum(u32) {
+    exclusive = 0,
+    concurrent = 1,
+};
+
+pub const BufferUsage = packed struct(u32) {
+    transfer_src: bool = false,
+    transfer_dst: bool = false,
+    uniform_texel_buffer: bool = false,
+    storage_texel_buffer: bool = false,
+    uniform_buffer: bool = false,
+    storage_buffer: bool = false,
+    index_buffer: bool = false,
+    vertex_buffer: bool = false,
+    indirect_buffer: bool = false,
+    conditional_rendering_ext: bool = false,
+    shader_binding_table: bool = false,
+    transform_feedback_buffer_ext: bool = false,
+    transform_feedback_counter_buffer_ext: bool = false,
+    video_decode_src: bool = false,
+    video_decode_dst: bool = false,
+    video_encode_dst: bool = false,
+    video_encode_src: bool = false,
+    shader_device_address: bool = false,
+    _reserved_bit_18: bool = false,
+    acceleration_structure_build_input_read_only: bool = false,
+    acceleration_structure_storage: bool = false,
+    sampler_descriptor_buffer_ext: bool = false,
+    resource_descriptor_buffer_ext: bool = false,
+    micromap_build_input_read_only_ext: bool = false,
+    micromap_storage_ext: bool = false,
+    execution_graph_scratch_amdx: bool = false,
+    push_descriptors_descriptor_buffer_ext: bool = false,
+    tile_memory_qcom: bool = false,
+    descriptor_heap_ext: bool = false,
+    data_graph_foreign_descriptor_arm: bool = false,
+    _reserved_bit_30: bool = false,
+    preprocess_buffer_ext: bool = false,
+    memory_decompression_ext: bool = false,
+    compressed_data_dgf1_amdx: bool = false,
+    _reserved_bits_34_to_63: bool = 0,
+    pub fn toVk(self: BufferUsage) vk.BufferUsageFlags2 {
+        return .{
+            .transfer_src = self.transfer_src,
+            .transfer_dst = self.transfer_dst,
+            .uniform_texel_buffer = self.uniform_texel_buffer,
+            .storage_texel_buffer = self.storage_texel_buffer,
+            .uniform_buffer = self.uniform_buffer,
+            .storage_buffer = self.storage_buffer,
+            .index_buffer = self.index_buffer,
+            .vertex_buffer = self.vertex_buffer,
+            .indirect_buffer = self.indirect_buffer,
+            .conditional_rendering_ext = self.conditional_rendering_ext,
+            .shader_binding_table_khr = self.shader_binding_table,
+            .transform_feedback_buffer_ext = self.transform_feedback_buffer_ext,
+            .transform_feedback_counter_buffer_ext = self.transform_feedback_counter_buffer_ext,
+            .video_decode_src_khr = self.video_decode_src,
+            .video_decode_dst_khr = self.video_decode_dst,
+            .video_encode_dst_khr = self.video_encode_dst,
+            .video_encode_src_khr = self.video_encode_src,
+            .shader_device_address = self.shader_device_address,
+            ._reserved_bit_18 = self._reserved_bit_18,
+            .acceleration_structure_build_input_read_only_khr = self.acceleration_structure_build_input_read_only,
+            .acceleration_structure_storage_khr = self.acceleration_structure_storage,
+            .sampler_descriptor_buffer_ext = self.sampler_descriptor_buffer_ext,
+            .resource_descriptor_buffer_ext = self.resource_descriptor_buffer_ext,
+            .micromap_build_input_read_only_ext = self.micromap_build_input_read_only_ext,
+            .micromap_storage_ext = self.micromap_storage_ext,
+            .execution_graph_scratch_amdx = self.execution_graph_scratch_amdx,
+            .push_descriptors_descriptor_buffer_ext = self.push_descriptors_descriptor_buffer_ext,
+            .tile_memory_qcom = self.tile_memory_qcom,
+            .descriptor_heap_ext = self.descriptor_heap_ext,
+            .data_graph_foreign_descriptor_arm = self.data_graph_foreign_descriptor_arm,
+            ._reserved_bit_30 = self._reserved_bit_30,
+            .preprocess_buffer_ext = self.preprocess_buffer_ext,
+            .memory_decompression_ext = self.memory_decompression_ext,
+            .compressed_data_dgf1_amdx = self.compressed_data_dgf1_amdx,
+            ._reserved_bits_34_to_63 = self._reserved_bits_34_to_63,
         };
     }
 };
@@ -555,13 +691,3 @@ pub const SignalInfo = struct {
 pub const Semaphore = struct {
     vk_semaphore: vk.Semaphore,
 };
-
-// TODO: Remove?
-test "first" {
-    var rhi: Rhi = try .init();
-    var adapters: [Rhi.max_devices]Adapter = undefined;
-    const adapter_count = try rhi.enumerateAdapters(&adapters);
-    std.debug.assert(adapter_count > 0);
-    const device = try rhi.createDevice(&adapters[0]);
-    _ = device;
-}
