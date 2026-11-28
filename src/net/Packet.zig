@@ -36,7 +36,7 @@ pub const Packet = union(enum) {
         reason: []const u8,
 
         fn write(self: *const Reject, buffer: []u8) !usize {
-            const size = try std.fmt.bufPrintZ(buffer, "{s}", .{self.reason});
+            const size = try std.fmt.bufPrintSentinel(buffer, "{s}", .{self.reason}, 0);
             return size.len;
         }
 

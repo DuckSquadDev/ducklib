@@ -5,12 +5,12 @@
     .minimum_zig_version = "0.16.0",
     .dependencies = .{
         .vulkan = .{
-            .url = "git+https://github.com/Snektron/vulkan-zig#b496a6a561ffbbeb530b0f9ed4e059f88c0723a5",
-            .hash = "vulkan-0.0.0-r7Ytx7N9AwD7IZt5_XNHtkJ4G9qY0pCH-cpcOsbL8wzD",
+            .url = "git+https://github.com/Snektron/vulkan-zig?ref=master#400ca3cf2fc6cf4c968a2cb2333756fa2801e4b4",
+            .hash = "vulkan-0.0.0-r7YtxwKKAwCp6XYp6tVr0TNGRGxZKcA0S-u5yzBZOT0W",
         },
         .vulkan_headers = .{
-            .url = "git+https://github.com/KhronosGroup/Vulkan-Headers#d314eae73fdc90847bb8304a86ee7c6a8ee023b6",
-            .hash = "N-V-__8AADSXewLh83HGH4ZdFU58Bu_P_tGCvKnZgfAVt4_H",
+            .url = "git+https://github.com/KhronosGroup/Vulkan-Headers#d277a0a3cda9c682708c93279f0c72cd6b0ae3f3",
+            .hash = "N-V-__8AAB5MiwIHZ-xzOzH98dswZMouQWfEZ1cimKD-hmEt",
         },
     },
     .paths = .{

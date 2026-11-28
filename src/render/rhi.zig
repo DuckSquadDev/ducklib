@@ -15,14 +15,19 @@ pub const Rhi = struct {
 
     const max_devices = 8;
 
-    extern fn vkGetInstanceProcAddr(instance: vk.Instance, p_name: [*:0]const u8) callconv(.c) vk.PfnVoidFunction;
+    extern fn vkGetInstanceProcAddr(instance: ?vk.Instance, p_name: [*:0]const u8) callconv(.c) vk.PfnVoidFunction;
     extern fn vkGetDeviceProcAddr(device: vk.Device, p_name: [*:0]const u8) callconv(.c) vk.PfnVoidFunction;
+
+    comptime {
+        const testType: vk.PfnGetInstanceProcAddr = vkGetInstanceProcAddr;
+        _ = testType;
+    }
 
     pub fn init() !Rhi {
         const validation_layers: [1][*:0]const u8 = .{"VK_LAYER_KHRONOS_validation"};
         const extensions = [_][*:0]const u8{
-            vk.extensions.khr_surface.name,
-            vk.extensions.khr_wayland_surface.name,
+            vk.instance_extensions.khr_surface.name,
+            vk.instance_extensions.khr_wayland_surface.name,
         };
         const base: vk.BaseWrapper = vk.BaseWrapper.load(vkGetInstanceProcAddr);
         const app_info: vk.ApplicationInfo = .{
@@ -92,7 +97,7 @@ pub const Rhi = struct {
         const create_info: vk.DeviceCreateInfo = .{
             .p_next = &timeline_sem_info,
             .enabled_extension_count = 1,
-            .pp_enabled_extension_names = &.{vk.extensions.khr_swapchain.name},
+            .pp_enabled_extension_names = &.{vk.device_extensions.khr_swapchain.name},
             .queue_create_info_count = 1,
             .p_queue_create_infos = &queue_infos,
             .enabled_layer_count = 0,
@@ -116,7 +121,7 @@ pub const Rhi = struct {
         std.debug.assert(family_count <= max_families);
         self.vkw.getPhysicalDeviceQueueFamilyProperties2(adapter.handle, &family_count, &families);
         for (families[0..family_count], 0..) |family, i| {
-            if (family.queue_family_properties.queue_flags.graphics_bit) {
+            if (family.queue_family_properties.queue_flags.graphics) {
                 indices.graphics = @intCast(i);
             }
         }
@@ -162,7 +167,7 @@ pub const Device = struct {
     pub fn createCommandBuffer(self: *Device) !CommandBuffer {
         const pool_create_info: vk.CommandPoolCreateInfo = .{
             .queue_family_index = self.graphics_queue.family_index,
-            .flags = .{ .reset_command_buffer_bit = true },
+            .flags = .{ .reset_command_buffer = true },
         };
         const vk_pool = try self.vkw.createCommandPool(self.vk_device, &pool_create_info, null);
         const buffer_create_info: vk.CommandBufferAllocateInfo = .{
@@ -210,7 +215,7 @@ pub const CommandQueue = struct {
             .value = 0,
             .device_index = 0,
             .semaphore = wait_sem.vk_semaphore,
-            .stage_mask = .{ .color_attachment_output_bit = true },
+            .stage_mask = .{ .color_attachment_output = true },
         };
         const buffer_info: vk.CommandBufferSubmitInfo = .{
             .device_mask = 1,
@@ -224,7 +229,7 @@ pub const CommandQueue = struct {
             .command_buffer_info_count = 1,
             .p_command_buffer_infos = &.{buffer_info},
         };
-        try self.vkw.queueSubmit2(self.vk_queue, &.{submit_info}, .null_handle);
+        try self.vkw.queueSubmit2(self.vk_queue, &.{submit_info}, .null);
     }
 };
 
@@ -234,7 +239,7 @@ pub const CommandBuffer = struct {
     vk_buffer: vk.CommandBuffer,
 
     pub fn open(self: *CommandBuffer) !void {
-        const begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit_bit = true } };
+        const begin_info: vk.CommandBufferBeginInfo = .{ .flags = .{ .one_time_submit = true } };
         try self.device.vkw.beginCommandBuffer(self.vk_buffer, &begin_info);
     }
 
@@ -303,8 +308,8 @@ pub const Swapchain = struct {
         std.debug.assert(image_count <= max_image_count);
 
         var raw_vk_surface: c.VkSurfaceKHR = undefined;
-        _ = c.glfwCreateWindowSurface(@ptrFromInt(@intFromEnum(rhi.vk_instance)), window_handle, null, &raw_vk_surface);
-        const vk_surface: vk.SurfaceKHR = @enumFromInt(@intFromPtr(raw_vk_surface));
+        _ = c.glfwCreateWindowSurface(@ptrCast(rhi.vk_instance), window_handle, null, &raw_vk_surface);
+        const vk_surface: vk.SurfaceKHR = @fromBackingInt(@intCast(@intFromPtr(raw_vk_surface)));
 
         const create_info: vk.SwapchainCreateInfoKHR = .{
             .surface = vk_surface,
@@ -313,11 +318,11 @@ pub const Swapchain = struct {
             .image_format = format.toVk(),
             .image_color_space = .srgb_nonlinear_khr,
             .image_array_layers = 1,
-            .image_usage = .{ .color_attachment_bit = true, .transfer_dst_bit = true },
+            .image_usage = .{ .color_attachment = true, .transfer_dst = true },
             .present_mode = .immediate_khr,
             .image_sharing_mode = .exclusive,
-            .composite_alpha = .{ .opaque_bit_khr = true },
-            .pre_transform = .{ .identity_bit_khr = true },
+            .composite_alpha = .{ .opaque_khr = true },
+            .pre_transform = .{ .identity_khr = true },
             .clipped = .true,
         };
         const vk_swapchain = try device.vkw.createSwapchainKHR(device.vk_device, &create_info, null);
@@ -418,8 +423,8 @@ pub const Swapchain = struct {
 };
 
 pub const SemaphoreKind = enum(u8) {
-    binary = @intFromEnum(vk.SemaphoreType.binary),
-    timeline = @intFromEnum(vk.SemaphoreType.timeline),
+    binary = @backingInt(vk.SemaphoreType.binary),
+    timeline = @backingInt(vk.SemaphoreType.timeline),
 
     pub fn toVk(self: SemaphoreKind) vk.SemaphoreType {
         return switch (self) {
@@ -460,7 +465,7 @@ pub const ImageSubresource = struct {
     }
 };
 
-pub const ImageAspectFlags = packed struct(u32) {
+pub const ImageAspectFlags = bitpack struct(u32) {
     color: bool = false,
     depth: bool = false,
     stencil: bool = false,
@@ -469,27 +474,27 @@ pub const ImageAspectFlags = packed struct(u32) {
 
     pub fn toVk(self: ImageAspectFlags) vk.ImageAspectFlags {
         return .{
-            .color_bit = self.color,
-            .depth_bit = self.depth,
-            .stencil_bit = self.stencil,
-            .metadata_bit = self.metadata,
+            .color = self.color,
+            .depth = self.depth,
+            .stencil = self.stencil,
+            .metadata = self.metadata,
         };
     }
 };
 
 pub const ImageUsage = enum(u32) {
-    undefined = @intFromEnum(vk.ImageLayout.undefined),
-    general = @intFromEnum(vk.ImageLayout.general),
-    color_attachment = @intFromEnum(vk.ImageLayout.color_attachment_optimal),
-    depth_stencil_attachment = @intFromEnum(vk.ImageLayout.depth_stencil_attachment_optimal),
-    depth_stencil_read_only = @intFromEnum(vk.ImageLayout.depth_stencil_read_only_optimal),
-    shader_read_only = @intFromEnum(vk.ImageLayout.shader_read_only_optimal),
-    transfer_src = @intFromEnum(vk.ImageLayout.transfer_src_optimal),
-    transfer_dst = @intFromEnum(vk.ImageLayout.transfer_dst_optimal),
-    present_src = @intFromEnum(vk.ImageLayout.present_src_khr),
+    undefined = @backingInt(vk.ImageLayout.undefined),
+    general = @backingInt(vk.ImageLayout.general),
+    color_attachment = @backingInt(vk.ImageLayout.color_attachment_optimal),
+    depth_stencil_attachment = @backingInt(vk.ImageLayout.depth_stencil_attachment_optimal),
+    depth_stencil_read_only = @backingInt(vk.ImageLayout.depth_stencil_read_only_optimal),
+    shader_read_only = @backingInt(vk.ImageLayout.shader_read_only_optimal),
+    transfer_src = @backingInt(vk.ImageLayout.transfer_src_optimal),
+    transfer_dst = @backingInt(vk.ImageLayout.transfer_dst_optimal),
+    present_src = @backingInt(vk.ImageLayout.present_src_khr),
 
     pub fn toVk(self: ImageUsage) vk.ImageLayout {
-        return @enumFromInt(@intFromEnum(self));
+        return @fromBackingInt(@intCast(@backingInt(self)));
     }
 };
 

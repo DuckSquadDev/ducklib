@@ -1,11 +1,12 @@
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
-    const t = b.standardTargetOptions(.{
-        .default_target = .{
-            .glibc_version = .{ .major = 2, .minor = 38, .patch = 0 }, // NOTE: Linux fix for vk needing glibc and 0.16.0 compatibility with it
-        },
-    });
+    // const t = b.standardTargetOptions(.{
+    //     .default_target = .{
+    //         .glibc_version = .{ .major = 2, .minor = 38, .patch = 0 }, // NOTE: Linux fix for vk needing glibc and 0.16.0 compatibility with it
+    //     },
+    // });
+    const t = b.standardTargetOptions(.{});
     const o = b.standardOptimizeOption(.{});
 
     // Platform

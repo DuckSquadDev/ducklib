@@ -45,7 +45,7 @@ pub fn open(port: u16) OpenError!Socket {
     const sock_addr: linux.sockaddr.in6 = .{
         .family = linux.AF.INET6,
         .port = std.mem.nativeToBig(u16, port),
-        .addr = .{0} ** 16,
+        .addr = @splat(0),
         .flowinfo = 0,
         .scope_id = 0,
     };
