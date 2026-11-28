@@ -1,6 +1,6 @@
 const vk = @import("vulkan-zig");
 
-pub const AccessFlags = bitpack struct(u64) {
+pub const AccessFlags = packed struct(u64) {
     color_attachment_read: bool = false,
     color_attachment_write: bool = false,
     depth_stencil_attachment_read: bool = false,
@@ -39,7 +39,7 @@ pub const AccessFlags = bitpack struct(u64) {
     }
 };
 
-pub const PipelineStageFlags = bitpack struct(u64) {
+pub const PipelineStageFlags = packed struct(u64) {
     all_commands: bool = false,
     all_transfer: bool = false,
     host: bool = false,

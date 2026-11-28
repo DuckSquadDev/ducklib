@@ -465,7 +465,7 @@ pub const ImageSubresource = struct {
     }
 };
 
-pub const ImageAspectFlags = bitpack struct(u32) {
+pub const ImageAspectFlags = packed struct(u32) {
     color: bool = false,
     depth: bool = false,
     stencil: bool = false,
