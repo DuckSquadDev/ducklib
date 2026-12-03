@@ -210,41 +210,58 @@ pub const Device = struct {
     }
 
     pub fn createBuffer(self: *Device, size: u64, usage: BufferUsage) !Buffer {
+        const usage_flags_2_ext: vk.BufferUsageFlags2CreateInfo = .{
+            .usage = usage.toVk(),
+        };
         const create_info: vk.BufferCreateInfo = .{
+            .p_next = &usage_flags_2_ext,
             .size = size,
             .queue_family_index_count = 1,
-            .p_queue_family_indices = self.graphics_queue.family_index,
-            .usage = usage.toVk(),
+            .p_queue_family_indices = &.{self.graphics_queue.family_index},
+            .usage = .{},
             .sharing_mode = vk.SharingMode.exclusive,
             .flags = .{},
         };
-        var vk_buffer: vk.Buffer = undefined;
-        try self.vkd.createBuffer(self.vk_device, &create_info, &vk_buffer);
+        const vk_buffer = try self.vkd.createBuffer(self.vk_device, &create_info, null);
 
-        var mem_req: vk.MemoryRequirements = undefined;
-        self.vkd.getBufferMemoryRequirements(self.vk_device, vk_buffer, &mem_req);
+        const mem_req = self.vkd.getBufferMemoryRequirements(self.vk_device, vk_buffer);
+        _ = mem_req;
         const mem_type_idx = self.findMemoryType();
 
         const alloc_info: vk.MemoryAllocateInfo = .{
             .allocation_size = size,
             .memory_type_index = mem_type_idx,
         };
-        var memory: vk.DeviceMemory = undefined;
-        try self.vkd.allocateMemory(self.vk_device, &alloc_info, null, &memory);
+        const memory = try self.vkd.allocateMemory(self.vk_device, &alloc_info, null);
 
         return .{
             .vk_buffer = vk_buffer,
             .vk_memory = memory,
-            .gpu_ptr = @ptrCast(vk_buffer),
+            .gpu_addr = @backingInt(vk_buffer),
             .cpu_ptr = null,
             .size = size,
         };
     }
 
     fn findMemoryType(self: *Device) u32 {
-        const mem_props: vk.PhysicalDeviceMemoryProperties2 = undefined;
-        try self.vki.getPhysicalDeviceMemoryProperties2(self.vk_physical_device, &mem_props);
+        var mem_props: vk.PhysicalDeviceMemoryProperties2 = undefined;
+        self.vki.getPhysicalDeviceMemoryProperties2(self.vk_physical_device, &mem_props);
         return mem_props.memory_properties.memory_types[0].heap_index;
+    }
+
+    pub fn destroyBuffer(self: *Device, buffer: *Buffer) void {
+        if (buffer.vk_buffer != .null) {
+            self.vkd.destroyBuffer(self.vk_device, buffer.vk_buffer, null);
+            buffer.vk_buffer = .null;
+        }
+
+        if (buffer.vk_memory != .null) {
+            self.vkd.freeMemory(self.vk_device, buffer.vk_memory, null);
+            buffer.vk_memory = .null;
+        }
+
+        buffer.size = 0;
+        buffer.gpu_addr = 0;
     }
 };
 
@@ -585,7 +602,7 @@ pub const ShareMode = enum(u32) {
     concurrent = 1,
 };
 
-pub const BufferUsage = packed struct(u32) {
+pub const BufferUsage = packed struct(u64) {
     transfer_src: bool = false,
     transfer_dst: bool = false,
     uniform_texel_buffer: bool = false,
@@ -620,7 +637,7 @@ pub const BufferUsage = packed struct(u32) {
     preprocess_buffer_ext: bool = false,
     memory_decompression_ext: bool = false,
     compressed_data_dgf1_amdx: bool = false,
-    _reserved_bits_34_to_63: bool = 0,
+    _reserved_bits_34_to_63: u30 = 0,
     pub fn toVk(self: BufferUsage) vk.BufferUsageFlags2 {
         return .{
             .transfer_src = self.transfer_src,

@@ -58,7 +58,8 @@ pub fn main() !void {
     const clear_color: render.rhi.Color = .{ .r = 0.0, .g = 0.2, .b = 0.4, .a = 1.0 };
     var i: u64 = 0;
     var frame_context: FrameContext = try .init(&device, 2);
-
+    var v_buffer: render.rhi.Buffer = try device.createBuffer(2048, .{ .vertex_buffer = true });
+    defer device.destroyBuffer(&v_buffer);
 
     log.debug("Swapchain image count: {d}", .{swapchain.image_count});
 

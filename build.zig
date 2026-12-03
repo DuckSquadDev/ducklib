@@ -63,6 +63,8 @@ pub fn build(b: *std.Build) void {
     install.dependOn(&net_conn_test.step);
     install.dependOn(&render_hello_triangle.step);
 
+    compileShaders(b);
+
     // tests step
     const net_tests = b.addTest(.{ .root_module = net_module });
     const render_tests = b.addTest(.{ .root_module = render_module });
@@ -80,4 +82,12 @@ pub fn build(b: *std.Build) void {
     check.dependOn(&b.addTest(.{ .root_module = net_module }).step);
     check.dependOn(&b.addTest(.{ .root_module = render_module }).step);
     check.dependOn(&b.addExecutable(.{ .name = "render-hello-triangle", .root_module = render_hello_triangle_module }).step);
+}
+
+fn compileShaders(b: *std.Build) void {
+    const cmd = b.addSystemCommand(&.{ "slangc", "-target", "spirv" });
+    cmd.addFileArg(b.path("tests/render/triangle_shader.slang"));
+    cmd.addArg("-o");
+    const outPath = cmd.addOutputFileArg("bin/triangle_shader.spv");
+    b.getInstallStep().dependOn(&b.addInstallFile(outPath, "bin/triangle_shader.spv").step);
 }
